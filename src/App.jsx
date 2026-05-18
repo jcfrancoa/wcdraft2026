@@ -1,13 +1,14 @@
-// App.jsx — WC Draft 2026 con Supabase
-// Dependencias: @supabase/supabase-js
-// Variables de entorno necesarias:
-//   VITE_SUPABASE_URL=https://hxftitrkrbugmqrsnlid.supabase.co
-//   VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
+// App.jsx — WC Draft 2026 v2
+// Cambios v2:
+// - Bombos oficiales FIFA 2026
+// - Resultados separados (grupos + eliminatoria)
+// - Si nadie puja, equipo vuelve al final de la cola
+// - Límite de puja: debe quedar al menos 1 pt por equipo faltante
+// - Empate sin contrincantes con fondos: gana el primer pujador del valor
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
 
-// ─── SUPABASE ─────────────────────────────────────────────────────────────────
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
   import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -16,12 +17,10 @@ const supabase = createClient(
 async function saveRoom(code, state) {
   await supabase.from("rooms").upsert({ code, state, updated_at: new Date().toISOString() });
 }
-
 async function loadRoom(code) {
   const { data } = await supabase.from("rooms").select("state").eq("code", code).single();
   return data ? data.state : null;
 }
-
 function subscribeRoom(code, callback) {
   return supabase
     .channel(`room_${code}`)
@@ -31,75 +30,111 @@ function subscribeRoom(code, callback) {
     .subscribe();
 }
 
-// ─── CONSTANTS ────────────────────────────────────────────────────────────────
-const POINTS_SYSTEM = {
-  champion: 40, runnerUp: 32, third: 26, fourth: 21,
-  quarterFinal: 16, roundOf16: 10, roundOf32: 5,
-  groupFirst: 4, groupSecond: 2, groupThird: 1, groupEliminated: 0,
+// ─── PUNTOS POR RESULTADO ─────────────────────────────────────────────────────
+// Puntos de grupos (se acumulan con los de eliminatoria)
+const GROUP_POINTS = {
+  groupFirst: 4,
+  groupSecond: 2,
+  groupThird: 1, // mejores terceros que clasifican
+  groupEliminated: 0,
 };
-const ROUNDS = [
-  { key: "groupEliminated", label: "Eliminado en grupos", pts: 0 },
-  { key: "groupThird", label: "3° clasificado", pts: 1 },
-  { key: "groupSecond", label: "2° de grupo", pts: 2 },
+// Puntos de eliminatoria (la mayor ronda alcanzada)
+const KNOCKOUT_POINTS = {
+  roundOf32: 5,
+  roundOf16: 10,
+  quarterFinal: 16,
+  fourth: 21,
+  third: 26,
+  runnerUp: 32,
+  champion: 40,
+  none: 0,
+};
+
+const GROUP_RESULTS = [
   { key: "groupFirst", label: "1° de grupo", pts: 4 },
-  { key: "roundOf32", label: "32avos (elim.)", pts: 5 },
-  { key: "roundOf16", label: "Octavos (elim.)", pts: 10 },
-  { key: "quarterFinal", label: "Cuartos (elim.)", pts: 16 },
+  { key: "groupSecond", label: "2° de grupo", pts: 2 },
+  { key: "groupThird", label: "Mejor tercero (clasifica)", pts: 1 },
+  { key: "groupEliminated", label: "Eliminado en grupos", pts: 0 },
+];
+const KNOCKOUT_RESULTS = [
+  { key: "none", label: "No avanzó", pts: 0 },
+  { key: "roundOf32", label: "Eliminado en 32avos", pts: 5 },
+  { key: "roundOf16", label: "Eliminado en Octavos", pts: 10 },
+  { key: "quarterFinal", label: "Eliminado en Cuartos", pts: 16 },
   { key: "fourth", label: "4° lugar", pts: 21 },
-  { key: "third", label: "3° lugar", pts: 26 },
-  { key: "runnerUp", label: "Finalista", pts: 32 },
+  { key: "third", label: "3° lugar 🥉", pts: 26 },
+  { key: "runnerUp", label: "Finalista 🥈", pts: 32 },
   { key: "champion", label: "Campeón 🏆", pts: 40 },
 ];
+
+// ─── GRUPOS OFICIALES MUNDIAL 2026 (sorteo confirmado) ────────────────────────
+// fifaRank = ranking FIFA estimado al sorteo (orden de subasta de mayor a menor favorito)
 const TEAMS = [
-  { id: 1, name: "Argentina", flag: "🇦🇷", group: "A", bombo: 1 },
-  { id: 2, name: "Francia", flag: "🇫🇷", group: "B", bombo: 1 },
-  { id: 3, name: "Brasil", flag: "🇧🇷", group: "C", bombo: 1 },
-  { id: 4, name: "Inglaterra", flag: "🏴󠁧󠁢󠁥󠁮󠁧󠁿", group: "D", bombo: 1 },
-  { id: 5, name: "España", flag: "🇪🇸", group: "E", bombo: 1 },
-  { id: 6, name: "Portugal", flag: "🇵🇹", group: "F", bombo: 1 },
-  { id: 7, name: "Alemania", flag: "🇩🇪", group: "G", bombo: 1 },
-  { id: 8, name: "Países Bajos", flag: "🇳🇱", group: "H", bombo: 1 },
-  { id: 9, name: "Bélgica", flag: "🇧🇪", group: "I", bombo: 1 },
-  { id: 10, name: "Uruguay", flag: "🇺🇾", group: "J", bombo: 1 },
-  { id: 11, name: "Colombia", flag: "🇨🇴", group: "K", bombo: 1 },
-  { id: 12, name: "Italia", flag: "🇮🇹", group: "L", bombo: 1 },
-  { id: 13, name: "México", flag: "🇲🇽", group: "A", bombo: 2 },
-  { id: 14, name: "Croacia", flag: "🇭🇷", group: "B", bombo: 2 },
-  { id: 15, name: "Marruecos", flag: "🇲🇦", group: "C", bombo: 2 },
-  { id: 16, name: "Senegal", flag: "🇸🇳", group: "D", bombo: 2 },
-  { id: 17, name: "Japón", flag: "🇯🇵", group: "E", bombo: 2 },
-  { id: 18, name: "USA", flag: "🇺🇸", group: "F", bombo: 2 },
-  { id: 19, name: "Ecuador", flag: "🇪🇨", group: "G", bombo: 2 },
-  { id: 20, name: "Suiza", flag: "🇨🇭", group: "H", bombo: 2 },
-  { id: 21, name: "Australia", flag: "🇦🇺", group: "I", bombo: 2 },
-  { id: 22, name: "Irán", flag: "🇮🇷", group: "J", bombo: 2 },
-  { id: 23, name: "Corea del Sur", flag: "🇰🇷", group: "K", bombo: 2 },
-  { id: 24, name: "Polonia", flag: "🇵🇱", group: "L", bombo: 2 },
-  { id: 25, name: "Dinamarca", flag: "🇩🇰", group: "A", bombo: 3 },
-  { id: 26, name: "Austria", flag: "🇦🇹", group: "B", bombo: 3 },
-  { id: 27, name: "Turquía", flag: "🇹🇷", group: "C", bombo: 3 },
-  { id: 28, name: "Serbia", flag: "🇷🇸", group: "D", bombo: 3 },
-  { id: 29, name: "Venezuela", flag: "🇻🇪", group: "E", bombo: 3 },
-  { id: 30, name: "Perú", flag: "🇵🇪", group: "F", bombo: 3 },
-  { id: 31, name: "Canadá", flag: "🇨🇦", group: "G", bombo: 3 },
-  { id: 32, name: "Ucrania", flag: "🇺🇦", group: "H", bombo: 3 },
-  { id: 33, name: "Hungría", flag: "🇭🇺", group: "I", bombo: 3 },
-  { id: 34, name: "Escocia", flag: "🏴󠁧󠁢󠁳󠁣󠁴󠁿", group: "J", bombo: 3 },
-  { id: 35, name: "Ghana", flag: "🇬🇭", group: "K", bombo: 3 },
-  { id: 36, name: "Nigeria", flag: "🇳🇬", group: "L", bombo: 3 },
-  { id: 37, name: "Egipto", flag: "🇪🇬", group: "A", bombo: 4 },
-  { id: 38, name: "Chile", flag: "🇨🇱", group: "B", bombo: 4 },
-  { id: 39, name: "Paraguay", flag: "🇵🇾", group: "C", bombo: 4 },
-  { id: 40, name: "Arabia Saudita", flag: "🇸🇦", group: "D", bombo: 4 },
-  { id: 41, name: "Argelia", flag: "🇩🇿", group: "E", bombo: 4 },
-  { id: 42, name: "Camerún", flag: "🇨🇲", group: "F", bombo: 4 },
-  { id: 43, name: "Costa Rica", flag: "🇨🇷", group: "G", bombo: 4 },
-  { id: 44, name: "Bolivia", flag: "🇧🇴", group: "H", bombo: 4 },
-  { id: 45, name: "Túnez", flag: "🇹🇳", group: "I", bombo: 4 },
-  { id: 46, name: "Nueva Zelanda", flag: "🇳🇿", group: "J", bombo: 4 },
-  { id: 47, name: "Panamá", flag: "🇵🇦", group: "K", bombo: 4 },
-  { id: 48, name: "Rep. Dominicana", flag: "🇩🇴", group: "L", bombo: 4 },
+  // Grupo A
+  { id: 1, name: "México", flag: "🇲🇽", group: "A", host: true, fifaRank: 15 },
+  { id: 2, name: "Sudáfrica", flag: "🇿🇦", group: "A", fifaRank: 58 },
+  { id: 3, name: "Corea del Sur", flag: "🇰🇷", group: "A", fifaRank: 23 },
+  { id: 4, name: "Chequia", flag: "🇨🇿", group: "A", fifaRank: 43 },
+  // Grupo B
+  { id: 5, name: "Canadá", flag: "🇨🇦", group: "B", host: true, fifaRank: 27 },
+  { id: 6, name: "Bosnia y Herzegovina", flag: "🇧🇦", group: "B", fifaRank: 70 },
+  { id: 7, name: "Qatar", flag: "🇶🇦", group: "B", fifaRank: 53 },
+  { id: 8, name: "Suiza", flag: "🇨🇭", group: "B", fifaRank: 19 },
+  // Grupo C
+  { id: 9, name: "Brasil", flag: "🇧🇷", group: "C", fifaRank: 5 },
+  { id: 10, name: "Marruecos", flag: "🇲🇦", group: "C", fifaRank: 11 },
+  { id: 11, name: "Haití", flag: "🇭🇹", group: "C", fifaRank: 85 },
+  { id: 12, name: "Escocia", flag: "🏴󠁧󠁢󠁳󠁣󠁴󠁿", group: "C", fifaRank: 39 },
+  // Grupo D
+  { id: 13, name: "Estados Unidos", flag: "🇺🇸", group: "D", host: true, fifaRank: 14 },
+  { id: 14, name: "Paraguay", flag: "🇵🇾", group: "D", fifaRank: 38 },
+  { id: 15, name: "Australia", flag: "🇦🇺", group: "D", fifaRank: 26 },
+  { id: 16, name: "Turquía", flag: "🇹🇷", group: "D", fifaRank: 25 },
+  // Grupo E
+  { id: 17, name: "Alemania", flag: "🇩🇪", group: "E", fifaRank: 9 },
+  { id: 18, name: "Curazao", flag: "🇨🇼", group: "E", fifaRank: 82 },
+  { id: 19, name: "Costa de Marfil", flag: "🇨🇮", group: "E", fifaRank: 41 },
+  { id: 20, name: "Ecuador", flag: "🇪🇨", group: "E", fifaRank: 24 },
+  // Grupo F
+  { id: 21, name: "Países Bajos", flag: "🇳🇱", group: "F", fifaRank: 7 },
+  { id: 22, name: "Japón", flag: "🇯🇵", group: "F", fifaRank: 18 },
+  { id: 23, name: "Suecia", flag: "🇸🇪", group: "F", fifaRank: 36 },
+  { id: 24, name: "Túnez", flag: "🇹🇳", group: "F", fifaRank: 49 },
+  // Grupo G
+  { id: 25, name: "Bélgica", flag: "🇧🇪", group: "G", fifaRank: 8 },
+  { id: 26, name: "Egipto", flag: "🇪🇬", group: "G", fifaRank: 35 },
+  { id: 27, name: "Irán", flag: "🇮🇷", group: "G", fifaRank: 21 },
+  { id: 28, name: "Nueva Zelanda", flag: "🇳🇿", group: "G", fifaRank: 84 },
+  // Grupo H
+  { id: 29, name: "España", flag: "🇪🇸", group: "H", fifaRank: 1 },
+  { id: 30, name: "Cabo Verde", flag: "🇨🇻", group: "H", fifaRank: 71 },
+  { id: 31, name: "Arabia Saudita", flag: "🇸🇦", group: "H", fifaRank: 60 },
+  { id: 32, name: "Uruguay", flag: "🇺🇾", group: "H", fifaRank: 16 },
+  // Grupo I
+  { id: 33, name: "Francia", flag: "🇫🇷", group: "I", fifaRank: 3 },
+  { id: 34, name: "Senegal", flag: "🇸🇳", group: "I", fifaRank: 20 },
+  { id: 35, name: "Irak", flag: "🇮🇶", group: "I", fifaRank: 56 },
+  { id: 36, name: "Noruega", flag: "🇳🇴", group: "I", fifaRank: 30 },
+  // Grupo J
+  { id: 37, name: "Argentina", flag: "🇦🇷", group: "J", fifaRank: 2 },
+  { id: 38, name: "Argelia", flag: "🇩🇿", group: "J", fifaRank: 34 },
+  { id: 39, name: "Austria", flag: "🇦🇹", group: "J", fifaRank: 22 },
+  { id: 40, name: "Jordania", flag: "🇯🇴", group: "J", fifaRank: 65 },
+  // Grupo K
+  { id: 41, name: "Portugal", flag: "🇵🇹", group: "K", fifaRank: 6 },
+  { id: 42, name: "RD del Congo", flag: "🇨🇩", group: "K", fifaRank: 57 },
+  { id: 43, name: "Uzbekistán", flag: "🇺🇿", group: "K", fifaRank: 52 },
+  { id: 44, name: "Colombia", flag: "🇨🇴", group: "K", fifaRank: 13 },
+  // Grupo L
+  { id: 45, name: "Inglaterra", flag: "🏴󠁧󠁢󠁥󠁮󠁧󠁿", group: "L", fifaRank: 4 },
+  { id: 46, name: "Croacia", flag: "🇭🇷", group: "L", fifaRank: 10 },
+  { id: 47, name: "Ghana", flag: "🇬🇭", group: "L", fifaRank: 73 },
+  { id: 48, name: "Panamá", flag: "🇵🇦", group: "L", fifaRank: 33 },
 ];
+
+// Orden inicial de subasta: del mejor ranking FIFA al peor
+const AUCTION_ORDER = TEAMS.slice().sort((a, b) => a.fifaRank - b.fifaRank).map(t => t.id);
+
 const PLAYER_COLORS = [
   { bg: "rgba(77,184,255,0.15)", border: "#4db8ff", text: "#4db8ff", av: "rgba(77,184,255,0.25)" },
   { bg: "rgba(232,192,74,0.15)", border: "#e8c04a", text: "#e8c04a", av: "rgba(232,192,74,0.25)" },
@@ -122,9 +157,19 @@ function genCode() {
 function initRoom(code) {
   return {
     code, phase: "lobby", players: [],
-    currentTeamIndex: 0, currentBid: 0, currentLeader: null,
-    timer: COUNTDOWN, timerActive: false, timerLastTick: null,
-    auctionLog: [], soldTeams: {}, tournamentResults: {},
+    // v2.2: cola ordenada por ranking FIFA (mejor ranking primero)
+    teamQueue: [...AUCTION_ORDER],
+    currentTeamId: null,
+    currentBid: 0,
+    currentLeader: null,
+    firstBidderId: null,
+    timer: COUNTDOWN,
+    timerActive: false,
+    timerLastTick: null,
+    auctionLog: [],
+    soldTeams: {},
+    groupResults: {},
+    knockoutResults: {},
     lastUpdate: Date.now(),
   };
 }
@@ -135,7 +180,25 @@ function computeTimer(state) {
   return Math.max(0, state.timer - elapsed);
 }
 
-// ─── STYLES ───────────────────────────────────────────────────────────────────
+// v2: máximo que un jugador puede pujar
+// = puntos - (equipos faltantes - 1)  [debe guardar 1 pt por cada otro equipo que le falte]
+function maxBidFor(player) {
+  const teamsLeft = TEAMS_PER_PLAYER - player.teams.length; // incluye el actual
+  if (teamsLeft <= 0) return 0;
+  return Math.max(0, player.points - (teamsLeft - 1));
+}
+
+// v2: ¿alguien más puede superar la puja actual?
+function anyoneCanOutbid(state) {
+  const bid = state.currentBid;
+  for (const p of state.players) {
+    if (p.id === state.currentLeader) continue;
+    if (p.teams.length >= TEAMS_PER_PLAYER) continue;
+    if (maxBidFor(p) > bid) return true;
+  }
+  return false;
+}
+
 const font = `@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@400;500&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 .fd{font-family:'Bebas Neue',sans-serif;letter-spacing:1px}
@@ -162,14 +225,11 @@ const S = {
   badge: (col) => ({ background: col ? `rgba(${col},.25)` : "rgba(255,255,255,.1)", border: `1px solid ${col ? `rgba(${col},.4)` : "rgba(255,255,255,.2)"}`, borderRadius: 20, padding: "3px 12px", fontSize: 12, color: "#fff", display: "inline-block" }),
 };
 
-// ─── MICRO COMPONENTS ─────────────────────────────────────────────────────────
 function Av({ name, ci, size = 36 }) {
   const c = PLAYER_COLORS[ci % PLAYER_COLORS.length];
   const ini = name.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2);
   return (
-    <div style={{ width: size, height: size, borderRadius: "50%", background: c.av, color: c.text, display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * .36, fontWeight: 500, flexShrink: 0, border: `1.5px solid ${c.border}` }}>
-      {ini}
-    </div>
+    <div style={{ width: size, height: size, borderRadius: "50%", background: c.av, color: c.text, display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * .36, fontWeight: 500, flexShrink: 0, border: `1.5px solid ${c.border}` }}>{ini}</div>
   );
 }
 
@@ -197,13 +257,10 @@ function QRCode({ text, size = 160 }) {
   return <img src={url} alt="QR" style={{ width: size, height: size, borderRadius: 8, border: "1px solid rgba(232,192,74,0.3)" }} />;
 }
 
-// ─── ENTRY SCREEN ─────────────────────────────────────────────────────────────
 function EntryScreen({ onHost, onJoin }) {
   const [joinCode, setJoinCode] = useState("");
   const [err, setErr] = useState("");
   const [checking, setChecking] = useState(false);
-
-  // Leer código de URL si viene como ?sala=XXXXXX
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("sala");
@@ -228,45 +285,38 @@ function EntryScreen({ onHost, onJoin }) {
         <div className="fd" style={{ fontSize: 22, color: "#e8c04a" }}>USA · CANADA · MEXICO 2026</div>
         <div style={{ marginTop: 10, fontSize: 13, color: "rgba(255,255,255,0.4)" }}>Multijugador en tiempo real</div>
       </div>
-
-      <button style={{ ...S.btn("primary"), width: "100%", fontSize: 22, padding: 16, marginBottom: 16 }} onClick={onHost}>
-        ⚡ CREAR SALA
-      </button>
-
+      <button style={{ ...S.btn("primary"), width: "100%", fontSize: 22, padding: 16, marginBottom: 16 }} onClick={onHost}>⚡ CREAR SALA</button>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
         <div style={{ flex: 1, ...S.div, margin: 0 }} />
         <span style={{ fontSize: 12, color: "rgba(255,255,255,0.3)", flexShrink: 0 }}>o únete con código</span>
         <div style={{ flex: 1, ...S.div, margin: 0 }} />
       </div>
-
       <input style={S.inputMono} placeholder="XXXXXX" maxLength={6} value={joinCode}
         onChange={e => { setJoinCode(e.target.value.toUpperCase()); setErr(""); }}
         onKeyDown={e => e.key === "Enter" && handleJoin()} />
       {err && <div style={{ color: "#ff6680", fontSize: 12, marginTop: 6, textAlign: "center" }}>{err}</div>}
-
       <button style={{ ...S.btn(checking ? "disabled" : "success"), width: "100%", fontSize: 20, padding: 14, marginTop: 10 }} onClick={handleJoin}>
         {checking ? "Buscando sala..." : "UNIRSE A SALA"}
       </button>
-
       <div style={{ marginTop: 24, ...S.card({ background: "rgba(232,192,74,0.05)", borderColor: "rgba(232,192,74,0.15)" }) }}>
-        <div style={{ fontSize: 12, color: "#e8c04a", marginBottom: 8, fontWeight: 500 }}>📋 Cómo funciona</div>
+        <div style={{ fontSize: 12, color: "#e8c04a", marginBottom: 8, fontWeight: 500 }}>📋 Reglas v2.2</div>
         <div style={{ fontSize: 12, color: "rgba(255,255,255,0.5)", lineHeight: 1.8 }}>
-          1. El <strong style={{ color: "#fff" }}>host</strong> crea la sala y comparte el link o QR<br />
-          2. Los demás ingresan el código o abren el link directo<br />
-          3. Sync en tiempo real vía Supabase Realtime<br />
-          4. El host controla el inicio y avance del draft
+          • 48 equipos · 100 pts iniciales · 6 equipos a ganar<br />
+          • Subasta ordenada del mejor al peor ranking FIFA<br />
+          • Si nadie puja, el equipo vuelve al final de la cola<br />
+          • Debes reservar 1 pt por cada equipo que aún te falte<br />
+          • Si nadie puede superar tu puja, ganas el equipo<br />
+          • Solo cuentan los puntos que ganen tus equipos (no los sobrantes)
         </div>
       </div>
     </div>
   );
 }
 
-// ─── LOBBY SCREEN ─────────────────────────────────────────────────────────────
 function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
   const [name, setName] = useState("");
   const [joined, setJoined] = useState(myIdx !== null);
   const [copied, setCopied] = useState(false);
-
   const shareUrl = `${window.location.origin}${window.location.pathname}?sala=${room.code}`;
 
   async function handleJoin() {
@@ -284,7 +334,8 @@ function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
 
   async function handleStart() {
     if (room.players.length < 2) { alert("Se necesitan al menos 2 jugadores"); return; }
-    const updated = { ...room, phase: "draft", timerActive: true, timer: COUNTDOWN, timerLastTick: Date.now(), lastUpdate: Date.now() };
+    const firstId = room.teamQueue[0];
+    const updated = { ...room, phase: "draft", currentTeamId: firstId, timerActive: true, timer: COUNTDOWN, timerLastTick: Date.now(), lastUpdate: Date.now() };
     await saveRoom(room.code, updated);
     onRoomUpdate(updated);
   }
@@ -301,8 +352,6 @@ function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
       <div style={{ textAlign: "center", marginBottom: 20 }}>
         <div className="fd" style={{ fontSize: 36 }}>⚽ SALA DE ESPERA</div>
       </div>
-
-      {/* Share panel */}
       <div style={S.card({ marginBottom: 16, background: "rgba(232,192,74,0.06)", borderColor: "rgba(232,192,74,0.25)" })}>
         <div style={{ fontSize: 11, color: "#e8c04a", letterSpacing: 2, marginBottom: 12 }}>COMPARTIR SALA</div>
         <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
@@ -310,22 +359,14 @@ function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 4 }}>Código</div>
             <div className="fd" style={{ fontSize: 40, color: "#e8c04a", letterSpacing: 8, lineHeight: 1 }}>{room.code}</div>
-            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", margin: "6px 0 10px" }}>
-              Escanea el QR o comparte el link directo
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button style={{ ...S.btn(copied ? "success" : "gold"), fontSize: 13, padding: "7px 12px", flex: 1 }} onClick={copyLink}>
-                {copied ? "✅ Link copiado" : "🔗 Copiar link"}
-              </button>
-            </div>
-            <div style={{ marginTop: 8, fontSize: 10, color: "rgba(255,255,255,0.25)", wordBreak: "break-all" }}>
-              {shareUrl}
-            </div>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", margin: "6px 0 10px" }}>Escanea el QR o comparte el link</div>
+            <button style={{ ...S.btn(copied ? "success" : "gold"), fontSize: 13, padding: "7px 12px", flex: 1 }} onClick={copyLink}>
+              {copied ? "✅ Link copiado" : "🔗 Copiar link"}
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Join form */}
       {!joined ? (
         <div style={S.card({ marginBottom: 14 })}>
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.4)", marginBottom: 8 }}>Tu nombre en la sala</div>
@@ -341,19 +382,12 @@ function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
           <div className="fd" style={{ fontSize: 26, color: PLAYER_COLORS[me.colorIdx].text }}>
             {me.name}{isHost ? " 👑 Host" : ""}
           </div>
-          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 4 }}>
-            {STARTING_POINTS} pts · {TEAMS_PER_PLAYER} equipos a ganar
-          </div>
         </div>
       )}
 
-      {/* Player list */}
       <div style={S.card({ marginBottom: 14 })}>
         <div style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", letterSpacing: 2, marginBottom: 10 }}>
           JUGADORES ({room.players.length}/8)
-          <span style={{ marginLeft: 8, ...S.badge(), fontSize: 10, padding: "2px 8px" }}>
-            {room.players.length < 2 ? "Esperando más..." : "Listo para iniciar"}
-          </span>
         </div>
         {room.players.length === 0
           ? <div style={{ color: "rgba(255,255,255,0.25)", fontSize: 13, textAlign: "center", padding: "16px 0" }}>Nadie se ha unido aún</div>
@@ -372,19 +406,12 @@ function LobbyScreen({ room, myIdx, onRoomUpdate, onSetMyIdx }) {
           {room.players.length >= 2 ? `⚽ INICIAR DRAFT (${room.players.length} jugadores)` : "Esperando más jugadores..."}
         </button>
       )}
-      {!isHost && joined && (
-        <div style={{ textAlign: "center", color: "rgba(255,255,255,0.35)", fontSize: 13, padding: "12px 0" }}>
-          ⏳ Esperando que el host inicie el draft...
-        </div>
-      )}
-      {!joined && (
-        <div style={{ textAlign: "center", color: "rgba(255,255,255,0.35)", fontSize: 13 }}>👆 Ingresa tu nombre para unirte</div>
-      )}
+      {!isHost && joined && <div style={{ textAlign: "center", color: "rgba(255,255,255,0.35)", fontSize: 13, padding: "12px 0" }}>⏳ Esperando que el host inicie...</div>}
+      {!joined && <div style={{ textAlign: "center", color: "rgba(255,255,255,0.35)", fontSize: 13 }}>👆 Ingresa tu nombre para unirte</div>}
     </div>
   );
 }
 
-// ─── DRAFT SCREEN ─────────────────────────────────────────────────────────────
 function DraftScreen({ room, myIdx, onRoomUpdate }) {
   const [bidInput, setBidInput] = useState("");
   const [sideTab, setSideTab] = useState("players");
@@ -406,43 +433,54 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
       }
     }, 500);
     return () => clearInterval(timerRef.current);
-  }, [room.currentTeamIndex, room.timerLastTick, room.currentBid]);
+  }, [room.currentTeamId, room.timerLastTick, room.currentBid]);
 
+  // v2: el timer termina → sell o requeue
   async function handleTimerEnd(state) {
-    const t = TEAMS[state.currentTeamIndex];
+    const t = TEAMS.find(x => x.id === state.currentTeamId);
     if (!t) return;
     if (state.currentLeader === null || state.currentLeader === undefined) {
-      await advanceTeam(state, null, 0, t, "Sin pujas — pasado");
+      // Nadie pujó → vuelve al final de la cola
+      await requeueTeam(state, "Sin pujas — vuelve a la cola");
     } else {
-      const winnerId = state.currentLeader;
-      const winner = state.players[winnerId];
-      const newPlayers = state.players.map(p =>
-        p.id === winnerId ? { ...p, points: p.points - state.currentBid, teams: [...p.teams, t.id] } : p
-      );
-      const sold = { ...state.soldTeams, [t.id]: { playerId: winnerId, price: state.currentBid } };
-      const log = [{ teamId: t.id, teamName: t.name, flag: t.flag, price: state.currentBid, winner: winner.name, winnerId, label: `→ ${winner.name} por ${state.currentBid} pts` }, ...state.auctionLog];
-      const nextIdx = state.currentTeamIndex + 1;
-      const updated = {
-        ...state, players: newPlayers, soldTeams: sold, auctionLog: log,
-        currentTeamIndex: nextIdx, currentBid: 0, currentLeader: null,
-        timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: nextIdx < TEAMS.length,
-        phase: nextIdx >= TEAMS.length ? "results" : "draft",
-        lastUpdate: Date.now(),
-      };
-      await saveRoom(room.code, updated);
-      onRoomUpdate(updated);
+      await sellTeam(state, state.currentLeader, state.currentBid, t);
     }
   }
 
-  async function advanceTeam(state, winnerId, price, t, logLabel) {
-    const log = [{ teamId: t.id, teamName: t.name, flag: t.flag, price, winner: winnerId !== null ? state.players[winnerId]?.name : null, label: logLabel }, ...state.auctionLog];
-    const nextIdx = state.currentTeamIndex + 1;
+  async function sellTeam(state, winnerId, price, t) {
+    const winner = state.players[winnerId];
+    const newPlayers = state.players.map(p =>
+      p.id === winnerId ? { ...p, points: p.points - price, teams: [...p.teams, t.id] } : p
+    );
+    const sold = { ...state.soldTeams, [t.id]: { playerId: winnerId, price } };
+    const log = [{ teamId: t.id, teamName: t.name, flag: t.flag, price, winner: winner.name, winnerId, label: `→ ${winner.name} por ${price} pts` }, ...state.auctionLog];
+    const remainingQueue = state.teamQueue.filter(id => id !== t.id);
+    const nextId = remainingQueue[0] || null;
     const updated = {
-      ...state, auctionLog: log,
-      currentTeamIndex: nextIdx, currentBid: 0, currentLeader: null,
-      timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: nextIdx < TEAMS.length,
-      phase: nextIdx >= TEAMS.length ? "results" : "draft",
+      ...state, players: newPlayers, soldTeams: sold, auctionLog: log,
+      teamQueue: remainingQueue, currentTeamId: nextId,
+      currentBid: 0, currentLeader: null, firstBidderId: null,
+      timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: nextId !== null,
+      phase: nextId === null ? "results" : "draft",
       lastUpdate: Date.now(),
+    };
+    await saveRoom(room.code, updated);
+    onRoomUpdate(updated);
+  }
+
+  async function requeueTeam(state, msg) {
+    const t = TEAMS.find(x => x.id === state.currentTeamId);
+    if (!t) return;
+    // Mover el equipo actual al final de la cola
+    const rest = state.teamQueue.filter(id => id !== t.id);
+    const newQueue = [...rest, t.id];
+    const log = [{ teamId: t.id, teamName: t.name, flag: t.flag, price: 0, winner: null, label: msg }, ...state.auctionLog];
+    const nextId = newQueue[0];
+    const updated = {
+      ...state, teamQueue: newQueue, currentTeamId: nextId,
+      currentBid: 0, currentLeader: null, firstBidderId: null,
+      timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: true,
+      auctionLog: log, lastUpdate: Date.now(),
     };
     await saveRoom(room.code, updated);
     onRoomUpdate(updated);
@@ -452,25 +490,40 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
     if (myIdx === null) return;
     const player = room.players[myIdx];
     const bid = parseInt(amount);
-    if (!bid || bid <= room.currentBid || bid > player.points) return;
+    const max = maxBidFor(player);
+    if (!bid || bid <= room.currentBid || bid > max) return;
     if (player.teams.length >= TEAMS_PER_PLAYER) { alert("Ya tienes 6 equipos"); return; }
-    const t = TEAMS[room.currentTeamIndex];
+
+    const t = TEAMS.find(x => x.id === room.currentTeamId);
     const newLog = [{ teamId: t.id, teamName: t.name, flag: t.flag, price: bid, playerId: myIdx, playerName: player.name, label: `${player.name}: ${bid} pts` }, ...room.auctionLog];
-    const updated = { ...room, currentBid: bid, currentLeader: myIdx, timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: true, auctionLog: newLog, lastUpdate: Date.now() };
-    await saveRoom(room.code, updated);
-    onRoomUpdate(updated);
+    // Si es la primera puja al valor actual, marcar firstBidderId
+    const newState = {
+      ...room, currentBid: bid, currentLeader: myIdx,
+      firstBidderId: room.firstBidderId === null || room.firstBidderId === undefined ? myIdx : room.firstBidderId,
+      timer: COUNTDOWN, timerLastTick: Date.now(), timerActive: true, auctionLog: newLog, lastUpdate: Date.now()
+    };
+
+    // v2: si nadie más puede superar esta puja, asignar inmediatamente
+    if (!anyoneCanOutbid(newState)) {
+      await sellTeam(newState, myIdx, bid, t);
+    } else {
+      await saveRoom(room.code, newState);
+      onRoomUpdate(newState);
+    }
     setBidInput("");
   }
 
-  if (room.phase === "results" || room.currentTeamIndex >= TEAMS.length) {
+  if (room.phase === "results" || !room.currentTeamId) {
     return <ResultsScreen room={room} myIdx={myIdx} onRoomUpdate={onRoomUpdate} />;
   }
 
-  const team = TEAMS[room.currentTeamIndex];
+  const team = TEAMS.find(x => x.id === room.currentTeamId);
   const me = myIdx !== null ? room.players[myIdx] : null;
   const minBid = room.currentBid + 1;
-  const canBid = me && parseInt(bidInput) >= minBid && parseInt(bidInput) <= me.points && me.teams.length < TEAMS_PER_PLAYER;
+  const myMax = me ? maxBidFor(me) : 0;
+  const canBid = me && parseInt(bidInput) >= minBid && parseInt(bidInput) <= myMax && me.teams.length < TEAMS_PER_PLAYER;
   const currentTeamLog = room.auctionLog.filter(e => e.teamId === team?.id).slice(0, 5);
+  const totalDone = Object.keys(room.soldTeams).length;
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "1fr 260px", minHeight: "calc(100vh - 50px)" }}>
@@ -480,7 +533,7 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
           <div>
             <div className="fd" style={{ fontSize: 30, lineHeight: 1 }}>{team.name}</div>
             <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>
-              Bombo {team.bombo} · Grupo {team.group} · #{room.currentTeamIndex + 1}/48
+              Grupo {team.group}{team.host ? " · 🏠 Anfitrión" : ""} · FIFA #{team.fifaRank}
             </div>
           </div>
         </div>
@@ -504,7 +557,7 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
             {[
               { l: "Tu bolsa", v: `${me.points} pts`, c: me.points < 20 ? "#ff6680" : "#48c878" },
               { l: "Tus equipos", v: `${me.teams.length}/6`, c: "#fff" },
-              { l: "Mínimo", v: `${minBid} pts`, c: "#e8c04a" }
+              { l: "Máx puja", v: `${myMax}`, c: "#e8c04a" }
             ].map(s => (
               <div key={s.l} style={S.card({ flex: 1, textAlign: "center", padding: "7px 8px" })}>
                 <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", letterSpacing: 1 }}>{s.l}</div>
@@ -518,18 +571,21 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
           <>
             <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
               <input style={{ ...S.input, fontFamily: "'Bebas Neue',sans-serif", fontSize: 20 }}
-                type="number" min={minBid} max={me.points} placeholder={`Mín: ${minBid}`}
+                type="number" min={minBid} max={myMax} placeholder={`Mín: ${minBid} · Máx: ${myMax}`}
                 value={bidInput} onChange={e => setBidInput(e.target.value)}
                 onKeyDown={e => e.key === "Enter" && canBid && placeBid(bidInput)} />
               <button style={S.btn(canBid ? "primary" : "disabled")} onClick={() => canBid && placeBid(bidInput)}>PUJAR</button>
             </div>
-            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-              {[minBid, minBid + 2, minBid + 5, minBid + 10].filter(v => v <= me.points).map(v => (
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              {[minBid, minBid + 2, minBid + 5, minBid + 10].filter(v => v <= myMax).map(v => (
                 <button key={v} style={{ ...S.btn(), flex: 1, fontSize: 13, padding: "6px 0" }} onClick={() => placeBid(v)}>{v}</button>
               ))}
-              {me.points >= minBid && (
-                <button style={{ ...S.btn("gold"), flex: 1, fontSize: 13, padding: "6px 0" }} onClick={() => placeBid(me.points)}>TODO-IN</button>
+              {myMax >= minBid && (
+                <button style={{ ...S.btn("gold"), flex: 1, fontSize: 13, padding: "6px 0" }} onClick={() => placeBid(myMax)}>MÁX {myMax}</button>
               )}
+            </div>
+            <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginBottom: 12, lineHeight: 1.5 }}>
+              💡 Máx puja = tus puntos menos 1 por cada equipo que aún te falta (te quedan {TEAMS_PER_PLAYER - me.teams.length - 1} equipos después de este)
             </div>
           </>
         ) : me && (
@@ -552,27 +608,19 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
 
         <div style={{ marginTop: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "rgba(255,255,255,0.3)", marginBottom: 4 }}>
-            <span>Progreso</span><span>{room.currentTeamIndex}/48</span>
+            <span>Progreso</span><span>{totalDone}/48 vendidos · Cola: {room.teamQueue.length}</span>
           </div>
           <div style={{ height: 4, background: "rgba(255,255,255,0.07)", borderRadius: 2 }}>
-            <div style={{ height: "100%", width: `${(room.currentTeamIndex / 48) * 100}%`, background: "linear-gradient(90deg,#c8102e,#e8c04a)", borderRadius: 2, transition: "width 0.4s" }} />
+            <div style={{ height: "100%", width: `${(totalDone / 48) * 100}%`, background: "linear-gradient(90deg,#c8102e,#e8c04a)", borderRadius: 2, transition: "width 0.4s" }} />
           </div>
         </div>
-
-        {isHost && (room.currentLeader === null || room.currentLeader === undefined) && room.currentBid === 0 && (
-          <button style={{ ...S.btn("ghost"), marginTop: 10, width: "100%", fontSize: 13 }}
-            onClick={() => advanceTeam(room, null, 0, team, "Sin pujas — pasado")}>
-            ⏭ Saltar equipo
-          </button>
-        )}
       </div>
 
-      {/* Sidebar */}
       <div style={{ background: "rgba(255,255,255,0.02)", padding: 14, overflowY: "auto" }}>
         <div style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.08)", marginBottom: 12 }}>
-          {["players", "sold"].map(t => (
-            <button key={t} onClick={() => setSideTab(t)} style={{ padding: "6px 0", marginRight: 12, fontSize: 10, color: sideTab === t ? "#e8c04a" : "rgba(255,255,255,0.3)", background: "none", border: "none", borderBottom: `2px solid ${sideTab === t ? "#e8c04a" : "transparent"}`, cursor: "pointer", letterSpacing: 1, textTransform: "uppercase" }}>
-              {t === "players" ? "Jugadores" : "Vendidos"}
+          {["players", "sold", "queue"].map(t => (
+            <button key={t} onClick={() => setSideTab(t)} style={{ padding: "6px 0", marginRight: 10, fontSize: 10, color: sideTab === t ? "#e8c04a" : "rgba(255,255,255,0.3)", background: "none", border: "none", borderBottom: `2px solid ${sideTab === t ? "#e8c04a" : "transparent"}`, cursor: "pointer", letterSpacing: 1, textTransform: "uppercase" }}>
+              {t === "players" ? "Jugadores" : t === "sold" ? "Vendidos" : "Cola"}
             </button>
           ))}
         </div>
@@ -589,7 +637,9 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
                   <div style={{ fontSize: 12, fontWeight: 500, color: isLeading || isMe ? c.text : "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {p.name}{isLeading ? " 🏆" : ""}{isMe ? " (tú)" : ""}
                   </div>
-                  <div style={{ fontSize: 9, color: "rgba(255,255,255,0.35)", marginTop: 2 }}>{p.teams.length}/6 equipos</div>
+                  <div style={{ fontSize: 9, color: "rgba(255,255,255,0.35)", marginTop: 2 }}>
+                    {p.teams.length}/6 · máx puja: {maxBidFor(p)}
+                  </div>
                 </div>
                 <div className="fd" style={{ fontSize: 16, color: "#e8c04a" }}>{p.points}</div>
               </div>
@@ -619,6 +669,26 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
             })
         )}
 
+        {sideTab === "queue" && (
+          <div>
+            <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginBottom: 8 }}>
+              Próximos equipos (orden de cola)
+            </div>
+            {room.teamQueue.slice(0, 12).map((tid, i) => {
+              const t = TEAMS.find(x => x.id === tid);
+              if (!t) return null;
+              return (
+                <div key={tid} style={{ display: "flex", alignItems: "center", gap: 7, padding: "4px 0", fontSize: 11, opacity: i === 0 ? 1 : 0.6 }}>
+                  <span style={{ width: 16, color: "rgba(255,255,255,0.3)" }}>{i + 1}</span>
+                  <span style={{ fontSize: 14 }}>{t.flag}</span>
+                  <span style={{ flex: 1, color: i === 0 ? "#e8c04a" : "rgba(255,255,255,0.55)" }}>{t.name}</span>
+                  <span style={{ fontSize: 9, color: "rgba(255,255,255,0.3)" }}>G{t.group} · #{t.fifaRank}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <div style={{ marginTop: 10, padding: "8px 10px", background: "rgba(255,255,255,0.03)", borderRadius: 8, fontSize: 10, color: "rgba(255,255,255,0.3)", textAlign: "center" }}>
           Sala: <span style={{ color: "#e8c04a", letterSpacing: 2 }}>{room.code}</span><br />
           ⚡ Realtime activo
@@ -628,7 +698,6 @@ function DraftScreen({ room, myIdx, onRoomUpdate }) {
   );
 }
 
-// ─── RESULTS ──────────────────────────────────────────────────────────────────
 function ResultsScreen({ room, myIdx, onRoomUpdate }) {
   const [tab, setTab] = useState("mine");
   const isHost = myIdx === 0;
@@ -714,22 +783,28 @@ function ResultsScreen({ room, myIdx, onRoomUpdate }) {
   );
 }
 
-// ─── WORLD CUP TRACKER ────────────────────────────────────────────────────────
 function WorldCupScreen({ room, myIdx, onRoomUpdate }) {
   const [tab, setTab] = useState("scores");
   const [editMode, setEditMode] = useState(false);
-  const [pending, setPending] = useState({ ...room.tournamentResults });
+  const [pendingGroup, setPendingGroup] = useState({ ...room.groupResults });
+  const [pendingKO, setPendingKO] = useState({ ...room.knockoutResults });
   const isHost = myIdx === 0;
 
+  // v2: puntos = grupos + eliminatoria
+  function getTeamPoints(tid) {
+    const g = room.groupResults[tid];
+    const k = room.knockoutResults[tid];
+    const gp = g ? (GROUP_POINTS[g] || 0) : 0;
+    const kp = k && k !== "none" ? (KNOCKOUT_POINTS[k] || 0) : 0;
+    return { group: gp, knockout: kp, total: gp + kp };
+  }
+
   function getScore(p) {
-    return p.teams.reduce((sum, tid) => {
-      const r = room.tournamentResults[tid];
-      return sum + (r ? (POINTS_SYSTEM[r] || 0) : 0);
-    }, 0);
+    return p.teams.reduce((sum, tid) => sum + getTeamPoints(tid).total, 0);
   }
 
   async function save() {
-    const updated = { ...room, tournamentResults: pending, lastUpdate: Date.now() };
+    const updated = { ...room, groupResults: pendingGroup, knockoutResults: pendingKO, lastUpdate: Date.now() };
     await saveRoom(room.code, updated);
     onRoomUpdate(updated);
     setEditMode(false);
@@ -770,11 +845,10 @@ function WorldCupScreen({ room, myIdx, onRoomUpdate }) {
               <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
                 {p.teams.map(tid => {
                   const t = TEAMS.find(x => x.id === tid);
-                  const res = room.tournamentResults[tid];
-                  const pts = res ? POINTS_SYSTEM[res] : 0;
+                  const { total } = getTeamPoints(tid);
                   return t ? (
-                    <span key={tid} style={{ fontSize: 10, background: res ? "rgba(232,192,74,0.1)" : "rgba(255,255,255,0.05)", borderRadius: 4, padding: "2px 6px", color: res ? "#e8c04a" : "rgba(255,255,255,0.4)", border: `1px solid ${res ? "rgba(232,192,74,0.2)" : "rgba(255,255,255,0.07)"}` }}>
-                      {t.flag} {t.name.split(" ")[0]}{res ? ` +${pts}` : ""}
+                    <span key={tid} style={{ fontSize: 10, background: total > 0 ? "rgba(232,192,74,0.1)" : "rgba(255,255,255,0.05)", borderRadius: 4, padding: "2px 6px", color: total > 0 ? "#e8c04a" : "rgba(255,255,255,0.4)", border: `1px solid ${total > 0 ? "rgba(232,192,74,0.2)" : "rgba(255,255,255,0.07)"}` }}>
+                      {t.flag} {t.name.split(" ")[0]}{total > 0 ? ` +${total}` : ""}
                     </span>
                   ) : null;
                 })}
@@ -789,13 +863,16 @@ function WorldCupScreen({ room, myIdx, onRoomUpdate }) {
 
       {tab === "teams" && (
         <div>
-          {editMode && <div style={{ ...S.badge("200,160,10"), marginBottom: 12, fontSize: 11, display: "block" }}>✏️ Asigna resultados y guarda</div>}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          {editMode && <div style={{ ...S.badge("200,160,10"), marginBottom: 12, fontSize: 11, display: "block" }}>✏️ Asigna fase de grupos y eliminatoria, luego guarda</div>}
+          <div style={{ display: "grid", gridTemplateColumns: editMode ? "1fr" : "1fr 1fr", gap: 8 }}>
             {TEAMS.map(t => {
               const sold = room.soldTeams[t.id];
               const owner = sold ? room.players[sold.playerId] : null;
-              const res = editMode ? pending[t.id] : room.tournamentResults[t.id];
-              const pts = res ? POINTS_SYSTEM[res] : null;
+              const gKey = editMode ? pendingGroup[t.id] : room.groupResults[t.id];
+              const kKey = editMode ? pendingKO[t.id] : room.knockoutResults[t.id];
+              const { total } = editMode
+                ? { total: (gKey ? GROUP_POINTS[gKey] || 0 : 0) + (kKey && kKey !== "none" ? KNOCKOUT_POINTS[kKey] || 0 : 0) }
+                : getTeamPoints(t.id);
               const c = owner ? PLAYER_COLORS[owner.colorIdx] : null;
               return (
                 <div key={t.id} style={S.card({ padding: "8px 10px" })}>
@@ -805,16 +882,28 @@ function WorldCupScreen({ room, myIdx, onRoomUpdate }) {
                       <div style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
                       {owner ? <div style={{ fontSize: 10, color: c.text }}>{owner.name}</div> : <div style={{ fontSize: 10, color: "rgba(255,255,255,0.25)" }}>Sin asignar</div>}
                     </div>
-                    {pts !== null && <span className="fd" style={{ color: "#e8c04a", fontSize: 16 }}>+{pts}</span>}
+                    {total > 0 && <span className="fd" style={{ color: "#e8c04a", fontSize: 16 }}>+{total}</span>}
                   </div>
                   {editMode && (
-                    <select style={{ width: "100%", background: "#1a2040", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6, color: "#fff", padding: "4px 8px", fontSize: 11 }}
-                      value={pending[t.id] || ""} onChange={e => setPending(prev => ({ ...prev, [t.id]: e.target.value || undefined }))}>
-                      <option value="">Sin resultado</option>
-                      {ROUNDS.slice().reverse().map(r => <option key={r.key} value={r.key}>{r.label} ({r.pts} pts)</option>)}
-                    </select>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                      <select style={{ background: "#1a2040", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6, color: "#fff", padding: "4px 6px", fontSize: 11 }}
+                        value={pendingGroup[t.id] || ""} onChange={e => setPendingGroup(prev => ({ ...prev, [t.id]: e.target.value || undefined }))}>
+                        <option value="">Grupos: sin resultado</option>
+                        {GROUP_RESULTS.map(r => <option key={r.key} value={r.key}>{r.label} (+{r.pts})</option>)}
+                      </select>
+                      <select style={{ background: "#1a2040", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6, color: "#fff", padding: "4px 6px", fontSize: 11 }}
+                        value={pendingKO[t.id] || ""} onChange={e => setPendingKO(prev => ({ ...prev, [t.id]: e.target.value || undefined }))}>
+                        <option value="">Elim: sin resultado</option>
+                        {KNOCKOUT_RESULTS.map(r => <option key={r.key} value={r.key}>{r.label} (+{r.pts})</option>)}
+                      </select>
+                    </div>
                   )}
-                  {!editMode && res && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginTop: 2 }}>{ROUNDS.find(r => r.key === res)?.label}</div>}
+                  {!editMode && (gKey || kKey) && (
+                    <div style={{ fontSize: 10, color: "rgba(255,255,255,0.5)", marginTop: 4, display: "flex", gap: 8 }}>
+                      {gKey && <span>📋 {GROUP_RESULTS.find(r => r.key === gKey)?.label}</span>}
+                      {kKey && kKey !== "none" && <span>🏆 {KNOCKOUT_RESULTS.find(r => r.key === kKey)?.label}</span>}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -823,23 +912,34 @@ function WorldCupScreen({ room, myIdx, onRoomUpdate }) {
       )}
 
       {tab === "pts" && (
-        <div style={S.card()}>
-          {ROUNDS.slice().reverse().map((r, i) => (
-            <div key={r.key} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i < ROUNDS.length - 1 ? "1px solid rgba(255,255,255,0.05)" : "none" }}>
-              <div style={{ width: 28, textAlign: "center", fontSize: 16 }}>
-                {r.key === "champion" ? "🏆" : r.key === "runnerUp" ? "🥈" : r.key === "third" ? "🥉" : ""}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={S.card()}>
+            <div style={{ fontSize: 11, color: "#e8c04a", letterSpacing: 2, marginBottom: 10 }}>FASE DE GRUPOS</div>
+            {GROUP_RESULTS.map((r, i) => (
+              <div key={r.key} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: i < GROUP_RESULTS.length - 1 ? "1px solid rgba(255,255,255,0.05)" : "none", fontSize: 13 }}>
+                <span>{r.label}</span>
+                <span className="fd" style={{ color: r.pts > 0 ? "#e8c04a" : "rgba(255,255,255,0.3)" }}>+{r.pts}</span>
               </div>
-              <div style={{ flex: 1, fontSize: 13 }}>{r.label}</div>
-              <div className="fd" style={{ fontSize: 20, color: r.pts > 0 ? "#e8c04a" : "rgba(255,255,255,0.3)" }}>{r.pts > 0 ? `+${r.pts}` : "0"}</div>
-            </div>
-          ))}
+            ))}
+          </div>
+          <div style={S.card()}>
+            <div style={{ fontSize: 11, color: "#e8c04a", letterSpacing: 2, marginBottom: 10 }}>ELIMINATORIA</div>
+            {KNOCKOUT_RESULTS.filter(r => r.key !== "none").map((r, i, arr) => (
+              <div key={r.key} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: i < arr.length - 1 ? "1px solid rgba(255,255,255,0.05)" : "none", fontSize: 13 }}>
+                <span>{r.label}</span>
+                <span className="fd" style={{ color: "#e8c04a" }}>+{r.pts}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ ...S.card({ gridColumn: "1 / -1", fontSize: 11, color: "rgba(255,255,255,0.5)", textAlign: "center" }) }}>
+            💡 Los puntos de grupos y eliminatoria se suman. Ej: Campeón (40) + 1° de grupo (4) = <strong style={{ color: "#e8c04a" }}>44 pts</strong>
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-// ─── ROOT ─────────────────────────────────────────────────────────────────────
 export default function App() {
   const [screen, setScreen] = useState("loading");
   const [room, setRoom] = useState(null);
@@ -849,7 +949,6 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      // Intentar recuperar sala guardada en localStorage
       const saved = localStorage.getItem("wcdraft_lastroom");
       if (saved) {
         const savedRoom = await loadRoom(saved);
@@ -866,13 +965,10 @@ export default function App() {
     })();
   }, []);
 
-  // Supabase Realtime subscription
   useEffect(() => {
     if (screen !== "room" || !roomCode) return;
     if (subRef.current) supabase.removeChannel(subRef.current);
-    subRef.current = subscribeRoom(roomCode, (freshState) => {
-      setRoom(freshState);
-    });
+    subRef.current = subscribeRoom(roomCode, (freshState) => setRoom(freshState));
     return () => { if (subRef.current) supabase.removeChannel(subRef.current); };
   }, [screen, roomCode]);
 
@@ -886,7 +982,6 @@ export default function App() {
     setMyIdx(null);
     setScreen("room");
   }
-
   async function handleJoin(code) {
     const r = await loadRoom(code);
     if (!r) return;
@@ -896,12 +991,10 @@ export default function App() {
     setMyIdx(null);
     setScreen("room");
   }
-
   async function handleSetMyIdx(idx) {
     setMyIdx(idx);
     if (roomCode) localStorage.setItem(`wcdraft_idx_${roomCode}`, idx);
   }
-
   async function leaveRoom() {
     if (subRef.current) supabase.removeChannel(subRef.current);
     localStorage.removeItem("wcdraft_lastroom");
@@ -910,11 +1003,9 @@ export default function App() {
   }
 
   if (screen === "loading") {
-    return (
-      <div style={{ ...S.app, display: "flex", alignItems: "center", justifyContent: "center", minHeight: 300 }}>
-        <div className="fd" style={{ fontSize: 22, color: "#e8c04a" }}>⚽ Cargando...</div>
-      </div>
-    );
+    return <div style={{ ...S.app, display: "flex", alignItems: "center", justifyContent: "center", minHeight: 300 }}>
+      <div className="fd" style={{ fontSize: 22, color: "#e8c04a" }}>⚽ Cargando...</div>
+    </div>;
   }
 
   const phase = room?.phase;
@@ -929,12 +1020,9 @@ export default function App() {
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             {roomCode && <div style={{ ...S.badge(), fontSize: 11 }}>Sala: <strong style={{ color: "#e8c04a", letterSpacing: 2 }}>{roomCode}</strong></div>}
             {phase && <div style={{ ...S.badge("200,16,46"), fontSize: 11 }}>{phaseLabel}</div>}
-            {screen === "room" && (
-              <button style={{ ...S.btn(), fontSize: 11, padding: "4px 10px" }} onClick={leaveRoom}>← Salir</button>
-            )}
+            {screen === "room" && <button style={{ ...S.btn(), fontSize: 11, padding: "4px 10px" }} onClick={leaveRoom}>← Salir</button>}
           </div>
         </div>
-
         {screen === "entry" && <EntryScreen onHost={handleHost} onJoin={handleJoin} />}
         {screen === "room" && room && (
           <>
