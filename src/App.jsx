@@ -145,7 +145,7 @@ const PLAYER_COLORS = [
   { bg: "rgba(255,140,60,0.15)", border: "#ff8c3c", text: "#ff8c3c", av: "rgba(255,140,60,0.25)" },
   { bg: "rgba(255,100,160,0.15)", border: "#ff64a0", text: "#ff64a0", av: "rgba(255,100,160,0.25)" },
 ];
-const COUNTDOWN = 30;
+const COUNTDOWN = 15;
 const TEAMS_PER_PLAYER = 6;
 const STARTING_POINTS = 100;
 
